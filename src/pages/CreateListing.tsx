@@ -38,6 +38,7 @@ import {
 import { cn } from "@/lib/utils";
 import { toast } from "@/hooks/use-toast";
 import { generateListing, uploadImage, saveListing, type Platform, type GeneratedListing } from "@/lib/api/listings";
+import { makeThumbnail } from "@/lib/thumbnail";
 import { CameraCapture } from "@/components/CameraCapture";
 import { LiveAuctioneersCaptureMode } from "@/components/LiveAuctioneersCaptureMode";
 import { AIGuardrailPrompt } from "@/components/AIGuardrailPrompt";
@@ -100,7 +101,7 @@ export default function CreateListing() {
   const [searchParams] = useSearchParams();
   const projectIdFromUrl = searchParams.get('project');
   
-  const [images, setImages] = useState<{ file: File; preview: string; url?: string }[]>([]);
+  const [images, setImages] = useState<{ file: File; preview: string; url?: string; thumb?: string }[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [processing, setProcessing] = useState<Platform | null>(null);
   const [generatedListing, setGeneratedListing] = useState<GeneratedListing | null>(null);
@@ -502,17 +503,37 @@ export default function CreateListing() {
     setImages(prev => [...prev, ...newImages]);
   };
 
+  // Grid shows small thumbnails, made one at a time; full-size previews stay for the editor.
+  useEffect(() => {
+    const todo = images.filter(i => !i.thumb);
+    if (todo.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      for (const item of todo) {
+        if (cancelled) return;
+        const thumb = await makeThumbnail(item.file).catch(() => item.preview);
+        setImages(prev => prev.map(p => (p.preview === item.preview && !p.thumb ? { ...p, thumb } : p)));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [images]);
+
+  const revokeThumb = (img: { preview: string; thumb?: string }) => {
+    if (img.thumb && img.thumb !== img.preview) URL.revokeObjectURL(img.thumb);
+  };
+
   const removeImage = (index: number) => {
     setImages(prev => {
       const newImages = [...prev];
       URL.revokeObjectURL(newImages[index].preview);
+      revokeThumb(newImages[index]);
       newImages.splice(index, 1);
       return newImages;
     });
   };
 
   const clearAll = () => {
-    images.forEach(img => URL.revokeObjectURL(img.preview));
+    images.forEach(img => { URL.revokeObjectURL(img.preview); revokeThumb(img); });
     setImages([]);
     setGeneratedListing(null);
     setActiveEbayRowId(null);
@@ -531,7 +552,7 @@ export default function CreateListing() {
 
   function handleImageEditorSave(updatedUrls: string[]) {
     setImages(prev => {
-      prev.forEach(img => { if (img.preview.startsWith('blob:')) URL.revokeObjectURL(img.preview); });
+      prev.forEach(img => { if (img.preview.startsWith('blob:')) URL.revokeObjectURL(img.preview); revokeThumb(img); });
       return updatedUrls.map((url, i) => {
         const original = prev[i];
         const filename = original?.file?.name ?? `photo-${i + 1}.jpg`;
@@ -1524,7 +1545,9 @@ export default function CreateListing() {
               <div className="grid gap-2 grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
                 {images.map((img, index) => (
                   <div key={index} className="relative aspect-square rounded-lg overflow-hidden border border-border group">
-                    <img src={img.preview} alt="" className="w-full h-full object-cover" />
+                    {img.thumb
+                      ? <img src={img.thumb} alt="" className="w-full h-full object-cover" />
+                      : <div className="w-full h-full bg-muted animate-pulse" />}
                     <button
                       onClick={() => { setImageEditorIndex(index); setImageEditorOpen(true); }}
                       className="absolute top-1 left-1 p-1 bg-primary/80 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
