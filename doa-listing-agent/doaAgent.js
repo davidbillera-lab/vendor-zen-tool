@@ -46,6 +46,11 @@ const DOA_FIRST_LOT_URL_ENV = process.env.DOA_FIRST_LOT_URL;
 
 const LOGIN_URL = `${DOA_BASE_URL}/Account/Login`;  // redirects to sub-admin after auth
 
+// Saved browser profile: keeps the DOA login (and its 2-step "remember this
+// device" cookie) between runs, so the verification code is only needed rarely.
+const PROFILE_DIR = path.join(__dirname, '.doa-profile');
+const TWO_STEP_WAIT_MS = 5 * 60_000;  // time for a human to type the code
+
 // ── Timeouts ──────────────────────────────────────────────────────────────────
 const NAV_TIMEOUT_MS            = 30_000;   // page navigation
 const UPLOAD_NETWORK_IDLE_MS    = 60_000;   // wait for upload to finish (networkidle)
@@ -250,6 +255,24 @@ async function doLogin(page) {
 
   await page.waitForTimeout(2500);
 
+  // 2-step verification (DOA added it 2026-12): don't automate the code. If the
+  // password form is gone but we're not signed in yet, a human types the code
+  // into this browser window and we wait for it.
+  const passwordStillShown = /login/i.test(page.url()) &&
+    await page.locator(SELECTORS.loginPassword.join(', ')).first().isVisible().catch(() => false);
+  if (!passwordStillShown && !await waitForSignedIn(page, 3_000)) {
+    const remember = page.getByLabel(/remember|trust/i).first();
+    if (await remember.isVisible().catch(() => false)) await remember.check().catch(() => {});
+    log.warn('DOA is asking for a verification code — type it into the browser window and submit it.');
+    log.warn(`  Waiting up to ${TWO_STEP_WAIT_MS / 60_000} minutes…`);
+    if (!await waitForSignedIn(page, TWO_STEP_WAIT_MS)) {
+      await takeScreenshot(page, 'login-2step-timeout');
+      throw new Error('FATAL: DOA 2-step verification was not completed in time. Run the agent again.');
+    }
+    log.success('Logged into DOA sub-admin successfully (2-step verified)');
+    return;
+  }
+
   const currentUrl = page.url();
   const onLoginPage = currentUrl.includes('login') || currentUrl.includes('Login') ||
                       currentUrl === LOGIN_URL;
@@ -266,6 +289,16 @@ async function doLogin(page) {
   }
 
   log.success('Logged into DOA sub-admin successfully');
+}
+
+// Signed in = off every login / verification page.
+async function waitForSignedIn(page, ms) {
+  const deadline = Date.now() + ms;
+  do {
+    if (!/login|verif|two.?factor|2fa|otp|mfa|code/i.test(page.url())) return true;
+    await page.waitForTimeout(1000);
+  } while (Date.now() < deadline);
+  return false;
 }
 
 async function isSessionAlive(page) {
@@ -837,25 +870,29 @@ export async function runDoaAgent(lots, options = {}, callbacks = {}) {
   try {
     // ── Launch browser ────────────────────────────────────────────────────────
     log.section('Launching Chromium (headed mode — you can watch the browser)');
-    browser = await chromium.launch({
+    // Persistent profile (a BrowserContext; .close() works the same as a browser's)
+    browser = await chromium.launchPersistentContext(PROFILE_DIR, {
       headless: false,
       slowMo:   80,
       args: [
         '--start-maximized',
         '--disable-blink-features=AutomationControlled',
       ],
-    });
-
-    const context = await browser.newContext({
       viewport: null,
       acceptDownloads: true,
       // Realistic user agent for a Windows Chrome browser
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
     });
-    page = await context.newPage();
+    page = browser.pages()[0] ?? await browser.newPage();
 
-    // ── Login ─────────────────────────────────────────────────────────────────
-    await doLogin(page);
+    // ── Login (skipped when the saved profile is still signed in) ─────────────
+    await page.goto(DOA_FIRST_LOT_URL, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+    await page.waitForTimeout(2_000);
+    if (await isSessionAlive(page)) {
+      log.success('Already signed in to DOA (saved session)');
+    } else {
+      await doLogin(page);
+    }
 
     // ── Health check ──────────────────────────────────────────────────────────
     await runHealthCheck(page, DOA_FIRST_LOT_URL);
