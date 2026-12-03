@@ -19,3 +19,6 @@ archive/*
 
 # Mac junk
 .DS_Store
+
+# Saved DOA browser login (cookies) -- never commit
+.doa-profile/
