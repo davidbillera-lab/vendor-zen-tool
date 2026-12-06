@@ -134,9 +134,16 @@ export function ImageEditor({ images, initialIndex = 0, onSave, onCancel }: Imag
 
   async function handleApply() {
     setApplying(true);
-    await onSave(edits.map(e => e.src));
-    setApplying(false);
-    setIsOpen(false);
+    try {
+      await onSave(edits.map(e => e.src));
+      setIsOpen(false);
+    } catch (e) {
+      // Stay open so the edits aren't lost; the user can retry or cancel.
+      console.error('Saving edited photos failed:', e);
+      toast({ title: 'Could not save edited photos', description: 'Try Apply again.', variant: 'destructive' });
+    } finally {
+      setApplying(false);
+    }
   }
 
   // ── AI Studio ──────────────────────────────────────────────────────────────
