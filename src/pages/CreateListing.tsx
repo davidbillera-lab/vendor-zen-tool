@@ -541,27 +541,25 @@ export default function CreateListing() {
     setAdditionalContext("");
   };
 
-  function dataURLtoFile(dataUrl: string, filename: string): File {
-    const [header, data] = dataUrl.split(',');
-    const mime = header.match(/:(.*?);/)![1];
-    const binary = atob(data);
-    const array = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) array[i] = binary.charCodeAt(i);
-    return new File([array], filename, { type: mime });
-  }
-
-  function handleImageEditorSave(updatedUrls: string[]) {
-    setImages(prev => {
-      prev.forEach(img => { if (img.preview.startsWith('blob:')) URL.revokeObjectURL(img.preview); revokeThumb(img); });
-      return updatedUrls.map((url, i) => {
-        const original = prev[i];
-        const filename = original?.file?.name ?? `photo-${i + 1}.jpg`;
-        const newFile = dataURLtoFile(url, filename);
-        // Drop any previously-uploaded URL: the upload step skips images that
-        // already have one, which would publish the stale un-edited photo.
-        return { file: newFile, preview: url, url: undefined };
-      });
+  // The editor hands back a mix of URLs: untouched photos (blob:), rotate/crop
+  // output (data:), background-removed (blob:) and AI Studio results (https:).
+  // Parsing them all as data: URLs threw mid-render and blacked out the app.
+  async function handleImageEditorSave(updatedUrls: string[]) {
+    const next = await Promise.all(updatedUrls.map(async (url, i) => {
+      const unchanged = images.find(img => img.preview === url);
+      if (unchanged) return unchanged;
+      const blob = await (await fetch(url)).blob();
+      const filename = images[i]?.file?.name ?? `photo-${i + 1}.jpg`;
+      // No uploaded url: the upload step skips images that already have one,
+      // which would publish the stale un-edited photo.
+      return { file: new File([blob], filename, { type: blob.type || 'image/jpeg' }), preview: url, url: undefined };
+    }));
+    images.forEach(img => {
+      if (next.includes(img)) return;
+      if (img.preview.startsWith('blob:')) URL.revokeObjectURL(img.preview);
+      revokeThumb(img);
     });
+    setImages(next);
     setImageEditorOpen(false);
   }
 
